@@ -6,12 +6,12 @@ Ghost text for Obsidian templates: greyed-out hints. A hint shows until you type
 
 ```
 ## Argument
-%? State the core claim in two sentences. ?%
+%%? State the core claim in two sentences. %%
 ```
 
-The default markers are `%?` … `?%`. You can change them in **Settings → Ghost Writer → Syntax**. When you apply a new syntax, a dialog counts the existing placeholders and asks whether to rewrite them across the vault.
+The default markers are `%%?` … `%%`: an Obsidian comment flagged with `?`. Ordinary `%% comments %%` are left alone, and if the plugin is off, Obsidian still treats ghost text as a comment. You can change them in **Settings → Ghost Writer → Syntax**. When you apply a new syntax, a dialog counts the existing placeholders and asks whether to rewrite them across the vault.
 
-A placeholder can't span a blank line, and an empty one (`%??%`) is ignored.
+A placeholder can't span a blank line, and an empty one (`%%?%%`) is ignored.
 
 ## Behaviour
 
@@ -20,7 +20,7 @@ A placeholder can't span a blank line, and an empty one (`%??%`) is ignored.
 | Live Preview | Grey hint, markers hidden. The cursor treats it as one unit. Typing or pasting replaces it, and Backspace deletes it whole. |
 | Source mode | Markers dimmed and editable as plain text |
 | Templates folder | Same as Source mode, so you can write and edit hints |
-| Reading view | Grey hint, no markers |
+| Reading view | Hidden, as Obsidian hides all comments |
 
 ## Appearance
 

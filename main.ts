@@ -52,8 +52,8 @@ interface GhostWriterSettings {
 }
 
 const DEFAULT_SETTINGS: GhostWriterSettings = {
-	open: "%?",
-	close: "?%",
+	open: "%%?",
+	close: "%%",
 	templateProperty: "template",
 	templatesFolder: "Templates",
 	color: "",
