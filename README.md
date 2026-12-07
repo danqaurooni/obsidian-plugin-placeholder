@@ -1,6 +1,6 @@
-# Placeholder
+# Ghost Writer
 
-Greyed-out hints for Obsidian templates. A hint shows until you type, then the text you type replaces it. Hold a key to glimpse the template the note came from.
+Ghost text for Obsidian templates: greyed-out hints. A hint shows until you type, then the text you type replaces it. Hold a key to glimpse the template the note came from.
 
 ## Syntax
 
@@ -9,7 +9,7 @@ Greyed-out hints for Obsidian templates. A hint shows until you type, then the t
 (i)State the core claim in two sentences.(i)
 ```
 
-The default markers are `(i)` … `(i)`. You can change them in **Settings → Placeholder → Syntax**. When you apply a new syntax, a dialog counts the existing placeholders and asks whether to rewrite them across the vault.
+The default markers are `(i)` … `(i)`. You can change them in **Settings → Ghost Writer → Syntax**. When you apply a new syntax, a dialog counts the existing placeholders and asks whether to rewrite them across the vault.
 
 A placeholder can't span a blank line, and an empty one (`(i)(i)`) is ignored.
 
@@ -22,6 +22,10 @@ A placeholder can't span a blank line, and an empty one (`(i)(i)`) is ignored.
 | Templates folder | Same as Source mode, so you can write and edit hints |
 | Reading view | Grey hint, no markers |
 
+## Appearance
+
+You can set the ghost text's colour (or use the theme's faint text colour), opacity, italic, bold and underline in **Settings → Ghost Writer → Appearance**. A preview line shows the result.
+
 ## Glimpse
 
 Hold the glimpse key (default **Ctrl + Option + G**, changeable in settings) to cover the note with its template, rendered read-only. Release the key to return. The note itself is never changed.
@@ -32,7 +36,7 @@ Glimpse finds the template through a frontmatter property (default `template`):
 template: "[[literature-note]]"
 ```
 
-Put that line in the template's own frontmatter so every note made from it inherits the link. For an existing note, run **Placeholder: Link note to template**. Frontmatter and Templater tags (`<% … %>`) are left out of the glimpse.
+Put that line in the template's own frontmatter so every note made from it inherits the link. For an existing note, run **Ghost Writer: Link note to template**. Frontmatter and Templater tags (`<% … %>`) are left out of the glimpse.
 
 ## Build
 
@@ -41,9 +45,9 @@ npm install
 npm run build   # → main.js
 ```
 
-Copy `main.js`, `manifest.json` and `styles.css` to `<vault>/.obsidian/plugins/placeholder/`.
+Copy `main.js`, `manifest.json` and `styles.css` to `<vault>/.obsidian/plugins/ghost-writer/`.
 
-## Known limits (v0.1)
+## Known limits (v0.2)
 
 - In Reading view, a hint is only styled if it sits in one text run. A hint containing formatting such as `**bold**` shows raw.
 - Multi-cursor edits inside a placeholder don't replace it.

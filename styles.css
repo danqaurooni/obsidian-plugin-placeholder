@@ -1,21 +1,28 @@
-/* Placeholder hint, in the editor and in Reading view */
-.ph-hint {
-	color: var(--text-faint);
-	font-style: italic;
+/* Ghost text, in the editor and in Reading view. Variables are set from settings. */
+.gw-hint {
+	color: var(--gw-color, var(--text-faint));
+	opacity: var(--gw-opacity, 1);
+	font-style: var(--gw-style, italic);
+	font-weight: var(--gw-weight, inherit);
+	text-decoration: var(--gw-decoration, none);
+}
+
+.gw-settings-preview {
+	padding: 8px 0 12px;
 }
 
 /* Markers, visible only in Source mode and in the templates folder */
-.ph-delim {
+.gw-delim {
 	color: var(--text-faint);
 	opacity: 0.5;
 }
 
 /* Glimpse overlay */
-.ph-glimpse-host {
+.gw-glimpse-host {
 	position: relative;
 }
 
-.ph-glimpse {
+.gw-glimpse {
 	position: absolute;
 	inset: 0;
 	z-index: 20;
@@ -23,7 +30,7 @@
 	background: var(--background-primary);
 }
 
-.ph-glimpse-label {
+.gw-glimpse-label {
 	position: sticky;
 	top: 0;
 	z-index: 1;

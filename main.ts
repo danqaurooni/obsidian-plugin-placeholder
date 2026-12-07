@@ -38,19 +38,29 @@ interface HoldKey {
 	meta: boolean;
 }
 
-interface PlaceholderSettings {
+interface GhostWriterSettings {
 	open: string;
 	close: string;
 	templateProperty: string;
 	templatesFolder: string;
 	glimpseKey: HoldKey;
+	color: string; // "" = theme's faint text colour
+	opacity: number; // 0.2–1
+	italic: boolean;
+	bold: boolean;
+	underline: "none" | "dotted" | "dashed" | "solid";
 }
 
-const DEFAULT_SETTINGS: PlaceholderSettings = {
+const DEFAULT_SETTINGS: GhostWriterSettings = {
 	open: "(i)",
 	close: "(i)",
 	templateProperty: "template",
 	templatesFolder: "Templates",
+	color: "",
+	opacity: 1,
+	italic: true,
+	bold: false,
+	underline: "none",
 	glimpseKey: { code: "KeyG", ctrl: true, alt: true, shift: false, meta: false },
 };
 
@@ -153,8 +163,8 @@ const replaceOnInput = EditorState.transactionFilter.of((tr) => {
 	};
 });
 
-const hintMark = Decoration.mark({ class: "ph-hint" });
-const delimMark = Decoration.mark({ class: "ph-delim" });
+const hintMark = Decoration.mark({ class: "gw-hint" });
+const delimMark = Decoration.mark({ class: "gw-delim" });
 const hideDelim = Decoration.replace({});
 const atomicMark = Decoration.mark({});
 
@@ -205,7 +215,7 @@ function decorateRendered(el: HTMLElement) {
 	const nodes: Text[] = [];
 	while (walker.nextNode()) nodes.push(walker.currentNode as Text);
 	for (const node of nodes) {
-		if (node.parentElement?.closest("code, pre, .ph-hint")) continue;
+		if (node.parentElement?.closest("code, pre, .gw-hint")) continue;
 		const text = node.nodeValue ?? "";
 		const re = new RegExp(syntax.re.source, "g");
 		let m: RegExpExecArray | null;
@@ -214,7 +224,7 @@ function decorateRendered(el: HTMLElement) {
 		while ((m = re.exec(text))) {
 			frag.append(text.slice(last, m.index));
 			const span = document.createElement("span");
-			span.className = "ph-hint";
+			span.className = "gw-hint";
 			span.textContent = m[1];
 			frag.append(span);
 			last = m.index + m[0].length;
@@ -227,8 +237,8 @@ function decorateRendered(el: HTMLElement) {
 
 // ───────────────────────── plugin ─────────────────────────
 
-export default class PlaceholderPlugin extends Plugin {
-	settings: PlaceholderSettings;
+export default class GhostWriterPlugin extends Plugin {
+	settings: GhostWriterSettings;
 	recordingKey = false;
 	private holding = false;
 	private glimpseEl: HTMLElement | null = null;
@@ -239,6 +249,7 @@ export default class PlaceholderPlugin extends Plugin {
 		await this.loadSettings();
 		syntax = makeSyntax(this.settings.open, this.settings.close);
 		templatesFolder = this.settings.templatesFolder;
+		this.applyStyles();
 
 		this.registerEditorExtension([
 			placeholderField,
@@ -293,11 +304,23 @@ export default class PlaceholderPlugin extends Plugin {
 		);
 		this.registerDomEvent(window, "blur", () => this.hideGlimpse());
 
-		this.addSettingTab(new PlaceholderSettingTab(this.app, this));
+		this.addSettingTab(new GhostWriterSettingTab(this.app, this));
 	}
 
 	onunload() {
 		this.hideGlimpse();
+		for (const v of STYLE_VARS) document.body.style.removeProperty(v);
+	}
+
+	/** Ghost-text look is driven by CSS variables on <body>; styles.css reads them. */
+	applyStyles() {
+		const s = this.settings;
+		const b = document.body.style;
+		b.setProperty("--gw-color", s.color || "var(--text-faint)");
+		b.setProperty("--gw-opacity", String(s.opacity));
+		b.setProperty("--gw-style", s.italic ? "italic" : "normal");
+		b.setProperty("--gw-weight", s.bold ? "var(--bold-weight, 600)" : "inherit");
+		b.setProperty("--gw-decoration", s.underline === "none" ? "none" : `underline ${s.underline}`);
 	}
 
 	async loadSettings() {
@@ -359,9 +382,9 @@ export default class PlaceholderPlugin extends Plugin {
 				: 0;
 
 		const host = view.contentEl;
-		host.addClass("ph-glimpse-host");
-		const overlay = host.createDiv({ cls: "ph-glimpse" });
-		overlay.createDiv({ cls: "ph-glimpse-label", text: `Template: ${tpl.basename}` });
+		host.addClass("gw-glimpse-host");
+		const overlay = host.createDiv({ cls: "gw-glimpse" });
+		overlay.createDiv({ cls: "gw-glimpse-label", text: `Template: ${tpl.basename}` });
 		const readable = (this.app.vault as unknown as { getConfig?: (k: string) => unknown }).getConfig?.(
 			"readableLineLength"
 		);
@@ -384,12 +407,14 @@ export default class PlaceholderPlugin extends Plugin {
 	private hideGlimpse() {
 		this.holding = false;
 		this.glimpseEl?.remove();
-		this.glimpseHost?.removeClass("ph-glimpse-host");
+		this.glimpseHost?.removeClass("gw-glimpse-host");
 		this.glimpseComponent?.unload();
 		this.glimpseEl = this.glimpseHost = null;
 		this.glimpseComponent = null;
 	}
 }
+
+const STYLE_VARS = ["--gw-color", "--gw-opacity", "--gw-style", "--gw-weight", "--gw-decoration"];
 
 function matchesKey(e: KeyboardEvent, k: HoldKey): boolean {
 	return (
@@ -415,7 +440,7 @@ function describeKey(k: HoldKey): string {
 // ───────────────────────── modals ─────────────────────────
 
 class TemplatePicker extends FuzzySuggestModal<TFile> {
-	constructor(private plugin: PlaceholderPlugin, private target: TFile) {
+	constructor(private plugin: GhostWriterPlugin, private target: TFile) {
 		super(plugin.app);
 		this.setPlaceholder("Pick the template this note was made from");
 	}
@@ -438,7 +463,7 @@ class TemplatePicker extends FuzzySuggestModal<TFile> {
 
 class SyntaxChangeModal extends Modal {
 	constructor(
-		private plugin: PlaceholderPlugin,
+		private plugin: GhostWriterPlugin,
 		private newOpen: string,
 		private newClose: string
 	) {
@@ -448,7 +473,7 @@ class SyntaxChangeModal extends Modal {
 	async onOpen() {
 		const { contentEl } = this;
 		const { open: oldOpen, close: oldClose } = this.plugin.settings;
-		this.titleEl.setText("Change placeholder syntax");
+		this.titleEl.setText("Change ghost text syntax");
 		contentEl.createEl("p", {
 			text: `${oldOpen}…${oldClose}  →  ${this.newOpen}…${this.newClose}`,
 		});
@@ -514,8 +539,8 @@ class SyntaxChangeModal extends Modal {
 
 // ───────────────────────── settings tab ─────────────────────────
 
-class PlaceholderSettingTab extends PluginSettingTab {
-	constructor(app: App, private plugin: PlaceholderPlugin) {
+class GhostWriterSettingTab extends PluginSettingTab {
+	constructor(app: App, private plugin: GhostWriterPlugin) {
 		super(app, plugin);
 	}
 
@@ -534,7 +559,7 @@ class PlaceholderSettingTab extends PluginSettingTab {
 			.setName("Closing marker")
 			.addText((t) => t.setValue(s.close).onChange((v) => (pendingClose = v)));
 		new Setting(containerEl)
-			.setDesc("Changing the syntax asks whether to rewrite existing placeholders across the vault.")
+			.setDesc("Changing the syntax asks whether to rewrite existing ghost text across the vault.")
 			.addButton((b) =>
 				b.setButtonText("Apply syntax").onClick(() => {
 					if (!pendingOpen || !pendingClose) return new Notice("Both markers must be non-empty.");
@@ -542,6 +567,65 @@ class PlaceholderSettingTab extends PluginSettingTab {
 					new SyntaxChangeModal(this.plugin, pendingOpen, pendingClose).open();
 				})
 			);
+
+		new Setting(containerEl).setName("Appearance").setHeading();
+		const preview = containerEl.createDiv({ cls: "gw-settings-preview" });
+		preview.createSpan({ text: "Preview: " });
+		preview.createSpan({ cls: "gw-hint", text: "State the core claim in two sentences." });
+		const save = async () => {
+			await this.plugin.saveSettings();
+			this.plugin.applyStyles();
+		};
+		new Setting(containerEl)
+			.setName("Colour")
+			.setDesc(s.color ? "Custom colour." : "Using the theme's faint text colour.")
+			.addColorPicker((c) =>
+				c.setValue(s.color || "#999999").onChange(async (v) => {
+					s.color = v;
+					await save();
+				})
+			)
+			.addExtraButton((b) =>
+				b
+					.setIcon("rotate-ccw")
+					.setTooltip("Use theme colour")
+					.onClick(async () => {
+						s.color = "";
+						await save();
+						this.display();
+					})
+			);
+		new Setting(containerEl).setName("Opacity").addSlider((sl) =>
+			sl
+				.setLimits(0.2, 1, 0.05)
+				.setValue(s.opacity)
+				.setDynamicTooltip()
+				.onChange(async (v) => {
+					s.opacity = v;
+					await save();
+				})
+		);
+		new Setting(containerEl).setName("Italic").addToggle((t) =>
+			t.setValue(s.italic).onChange(async (v) => {
+				s.italic = v;
+				await save();
+			})
+		);
+		new Setting(containerEl).setName("Bold").addToggle((t) =>
+			t.setValue(s.bold).onChange(async (v) => {
+				s.bold = v;
+				await save();
+			})
+		);
+		new Setting(containerEl).setName("Underline").addDropdown((d) =>
+			d
+				.addOptions({ none: "None", dotted: "Dotted", dashed: "Dashed", solid: "Solid" })
+				.setValue(s.underline)
+				.onChange(async (v) => {
+					s.underline = v as GhostWriterSettings["underline"];
+					await save();
+				})
+		);
 
 		new Setting(containerEl).setName("Templates").setHeading();
 		new Setting(containerEl)

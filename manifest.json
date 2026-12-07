@@ -1,9 +1,9 @@
 {
-	"id": "placeholder",
-	"name": "Placeholder",
-	"version": "0.1.0",
+	"id": "ghost-writer",
+	"name": "Ghost Writer",
+	"version": "0.2.0",
 	"minAppVersion": "1.4.0",
-	"description": "Greyed-out hints in notes that vanish when you type, plus a hold-to-glimpse view of the note's template.",
+	"description": "Ghost text in templates that vanishes as you type, with a hold-to-glimpse view of the note's template.",
 	"author": "Dan",
 	"isDesktopOnly": false
 }
