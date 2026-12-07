@@ -1,7 +1,7 @@
 {
 	"id": "ghost-writer",
 	"name": "Ghost Writer",
-	"version": "0.3.1",
+	"version": "0.3.2",
 	"minAppVersion": "1.4.0",
 	"description": "Ghost text in templates that vanishes as you type, with a hold-to-glimpse view of the note's template.",
 	"author": "Dan",

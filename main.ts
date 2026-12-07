@@ -425,8 +425,24 @@ export default class GhostWriterPlugin extends Plugin {
 		this.glimpseHost = host;
 		this.glimpseComponent = new Component();
 		this.glimpseComponent.load();
-		await MarkdownRenderer.render(this.app, body, sizer, tpl.path, this.glimpseComponent);
-		decorateRendered(sizer);
+		// Render ghost text separately: with a comment-style syntax (%%? … %%) Obsidian's
+		// renderer would strip it. Each hint is rendered as Markdown in a styled block.
+		const re = new RegExp(syntax.re.source, "g");
+		const segments: { ghost: boolean; text: string }[] = [];
+		let last = 0;
+		let m: RegExpExecArray | null;
+		while ((m = re.exec(body))) {
+			segments.push({ ghost: false, text: body.slice(last, m.index) });
+			segments.push({ ghost: true, text: m[1].trim() });
+			last = m.index + m[0].length;
+		}
+		segments.push({ ghost: false, text: body.slice(last) });
+		for (const seg of segments) {
+			if (!seg.text.trim()) continue;
+			const el = sizer.createDiv({ cls: seg.ghost ? "gw-hint gw-hint-block" : "gw-glimpse-segment" });
+			await MarkdownRenderer.render(this.app, seg.text, el, tpl.path, this.glimpseComponent);
+			if (!this.holding) return this.hideGlimpse();
+		}
 
 		if (!this.holding) return this.hideGlimpse();
 		overlay.scrollTop = ratio * (overlay.scrollHeight - overlay.clientHeight);

@@ -7,6 +7,17 @@
 	text-decoration: var(--gw-decoration, none);
 }
 
+/* Multi-line ghost text rendered in the glimpse */
+.gw-hint-block {
+	display: block;
+}
+.gw-hint-block * {
+	color: inherit;
+}
+.gw-hint-block > :first-child {
+	margin-top: 0;
+}
+
 .gw-settings-preview {
 	padding: 8px 0 12px;
 }
