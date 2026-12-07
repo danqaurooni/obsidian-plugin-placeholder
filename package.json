@@ -1,6 +1,6 @@
 {
 	"name": "obsidian-plugin-ghost-writer",
-	"version": "0.3.2",
+	"version": "0.4.0",
 	"description": "Greyed-out template hints that vanish when you type, with hold-to-glimpse.",
 	"main": "main.js",
 	"scripts": {

@@ -18,6 +18,7 @@ import {
 	RangeSetBuilder,
 	StateEffect,
 	StateField,
+	Text as DocText,
 	Transaction,
 } from "@codemirror/state";
 import {
@@ -26,6 +27,7 @@ import {
 	EditorView,
 	ViewPlugin,
 	ViewUpdate,
+	WidgetType,
 } from "@codemirror/view";
 
 // ───────────────────────── settings ─────────────────────────
@@ -208,6 +210,101 @@ const atomicPlaceholders = EditorView.atomicRanges.of((view) => {
 	return b.finish();
 });
 
+// ───────────────────────── in-place glimpse ─────────────────────────
+
+/** Renders template Markdown into a container; set by the plugin while a glimpse is open. */
+let renderTemplate: ((md: string, el: HTMLElement) => void) | null = null;
+
+class TemplateSectionWidget extends WidgetType {
+	constructor(readonly md: string) {
+		super();
+	}
+	eq(other: TemplateSectionWidget) {
+		return other.md === this.md;
+	}
+	toDOM() {
+		const el = document.createElement("div");
+		el.className = "gw-inplace markdown-rendered";
+		renderTemplate?.(this.md, el);
+		return el;
+	}
+	ignoreEvent() {
+		return true;
+	}
+}
+
+const glimpseEffect = StateEffect.define<DecorationSet | null>();
+
+const glimpseField = StateField.define<DecorationSet>({
+	create: () => Decoration.none,
+	update(value, tr) {
+		for (const e of tr.effects) if (e.is(glimpseEffect)) return e.value ?? Decoration.none;
+		return tr.docChanged ? Decoration.none : value;
+	},
+	provide: (f) => EditorView.decorations.from(f),
+});
+
+const HEADING = /^(#{1,6})\s+(.+?)\s*#*\s*$/;
+const normHeading = (s: string) => s.trim().toLowerCase();
+
+/** Template body → map of heading → section body ("" key = text before the first heading). */
+function templateSections(body: string): Map<string, string> {
+	const out = new Map<string, string>();
+	let key = "";
+	let buf: string[] = [];
+	let fence = false;
+	const flush = () => {
+		if (!out.has(key)) out.set(key, buf.join("\n"));
+	};
+	for (const line of body.split("\n")) {
+		if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+		const m = !fence && line.match(HEADING);
+		if (m) {
+			flush();
+			key = normHeading(m[2]);
+			buf = [];
+		} else buf.push(line);
+	}
+	flush();
+	return out;
+}
+
+/** Decorations that hide each note section's body and show the template's in its place. */
+function buildInPlaceGlimpse(doc: DocText, tpl: Map<string, string>): DecorationSet {
+	// Locate headings (skipping frontmatter and code fences).
+	let first = 1;
+	if (doc.lines > 1 && doc.line(1).text.trim() === "---") {
+		for (let i = 2; i <= doc.lines; i++)
+			if (/^(---|\.\.\.)\s*$/.test(doc.line(i).text)) {
+				first = i + 1;
+				break;
+			}
+	}
+	const heads: { line: number; key: string }[] = [{ line: first - 1, key: "" }];
+	let fence = false;
+	for (let i = first; i <= doc.lines; i++) {
+		const text = doc.line(i).text;
+		if (/^\s*(```|~~~)/.test(text)) fence = !fence;
+		const m = !fence && text.match(HEADING);
+		if (m) heads.push({ line: i, key: normHeading(m[2]) });
+	}
+
+	const b = new RangeSetBuilder<Decoration>();
+	heads.forEach((h, idx) => {
+		const md = tpl.get(h.key);
+		if (md === undefined) return; // section not in template: keep the user's text
+		const start = h.line + 1;
+		const end = (idx + 1 < heads.length ? heads[idx + 1].line : doc.lines + 1) - 1;
+		const widget = new TemplateSectionWidget(md.trim());
+		if (end >= start) {
+			b.add(doc.line(start).from, doc.line(end).to, Decoration.replace({ widget, block: true }));
+		} else if (h.line >= 1 && md.trim()) {
+			b.add(doc.line(h.line).to, doc.line(h.line).to, Decoration.widget({ widget, block: true, side: 1 }));
+		}
+	});
+	return b.finish();
+}
+
 // ───────────────────────── reading view ─────────────────────────
 
 function decorateRendered(el: HTMLElement) {
@@ -244,6 +341,7 @@ export default class GhostWriterPlugin extends Plugin {
 	private glimpseEl: HTMLElement | null = null;
 	private glimpseHost: HTMLElement | null = null;
 	private glimpseComponent: Component | null = null;
+	private glimpseCm: EditorView | null = null;
 
 	async onload() {
 		await this.loadSettings();
@@ -256,6 +354,7 @@ export default class GhostWriterPlugin extends Plugin {
 			replaceOnInput,
 			placeholderView,
 			atomicPlaceholders,
+			glimpseField,
 		]);
 		this.registerMarkdownPostProcessor((el) => decorateRendered(el));
 
@@ -400,6 +499,18 @@ export default class GhostWriterPlugin extends Plugin {
 			.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "") // frontmatter
 			.replace(/<%[\s\S]*?%>/g, ""); // Templater tags
 
+		// Editing mode: swap each section's body for the template's, in place.
+		const cm = view.getMode() === "source" ? (view.editor as unknown as { cm?: EditorView }).cm : undefined;
+		if (cm) {
+			this.glimpseComponent = new Component();
+			this.glimpseComponent.load();
+			renderTemplate = (md, el) => this.renderGhostMarkdown(md, el, tpl.path);
+			this.glimpseCm = cm;
+			cm.dispatch({ effects: glimpseEffect.of(buildInPlaceGlimpse(cm.state.doc, templateSections(body))) });
+			return;
+		}
+
+		// Reading view: overlay the whole template.
 		// Remember the note's scroll position as a fraction.
 		const scroller = view.contentEl.querySelector<HTMLElement>(
 			view.getMode() === "preview" ? ".markdown-preview-view" : ".cm-scroller"
@@ -425,31 +536,42 @@ export default class GhostWriterPlugin extends Plugin {
 		this.glimpseHost = host;
 		this.glimpseComponent = new Component();
 		this.glimpseComponent.load();
-		// Render ghost text separately: with a comment-style syntax (%%? … %%) Obsidian's
-		// renderer would strip it. Each hint is rendered as Markdown in a styled block.
-		const re = new RegExp(syntax.re.source, "g");
-		const segments: { ghost: boolean; text: string }[] = [];
-		let last = 0;
-		let m: RegExpExecArray | null;
-		while ((m = re.exec(body))) {
-			segments.push({ ghost: false, text: body.slice(last, m.index) });
-			segments.push({ ghost: true, text: m[1].trim() });
-			last = m.index + m[0].length;
-		}
-		segments.push({ ghost: false, text: body.slice(last) });
-		for (const seg of segments) {
-			if (!seg.text.trim()) continue;
-			const el = sizer.createDiv({ cls: seg.ghost ? "gw-hint gw-hint-block" : "gw-glimpse-segment" });
-			await MarkdownRenderer.render(this.app, seg.text, el, tpl.path, this.glimpseComponent);
-			if (!this.holding) return this.hideGlimpse();
-		}
-
+		await this.renderGhostMarkdown(body, sizer, tpl.path);
 		if (!this.holding) return this.hideGlimpse();
 		overlay.scrollTop = ratio * (overlay.scrollHeight - overlay.clientHeight);
 	}
 
+	/**
+	 * Render template Markdown, showing ghost text as styled blocks. With a comment-style
+	 * syntax (%%? … %%) Obsidian's renderer would strip it, so hints are rendered separately.
+	 */
+	private async renderGhostMarkdown(md: string, el: HTMLElement, sourcePath: string) {
+		const comp = this.glimpseComponent;
+		if (!comp) return;
+		const re = new RegExp(syntax.re.source, "g");
+		const segments: { ghost: boolean; text: string }[] = [];
+		let last = 0;
+		let m: RegExpExecArray | null;
+		while ((m = re.exec(md))) {
+			segments.push({ ghost: false, text: md.slice(last, m.index) });
+			segments.push({ ghost: true, text: m[1].trim() });
+			last = m.index + m[0].length;
+		}
+		segments.push({ ghost: false, text: md.slice(last) });
+		for (const seg of segments) {
+			if (!seg.text.trim()) continue;
+			const part = el.createDiv({ cls: seg.ghost ? "gw-hint gw-hint-block" : "gw-glimpse-segment" });
+			await MarkdownRenderer.render(this.app, seg.text, part, sourcePath, comp);
+		}
+	}
+
 	private hideGlimpse() {
 		this.holding = false;
+		if (this.glimpseCm) {
+			this.glimpseCm.dispatch({ effects: glimpseEffect.of(null) });
+			this.glimpseCm = null;
+		}
+		renderTemplate = null;
 		this.glimpseEl?.remove();
 		this.glimpseHost?.removeClass("gw-glimpse-host");
 		this.glimpseComponent?.unload();

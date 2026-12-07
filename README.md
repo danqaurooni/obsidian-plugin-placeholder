@@ -28,7 +28,7 @@ You can set the ghost text's colour (or use the theme's faint text colour), opac
 
 ## Glimpse
 
-Hold the glimpse key (default **Ctrl + Option + G**, changeable in settings) to cover the note with its template, rendered read-only. Release the key to return. The note itself is never changed.
+Hold the glimpse key (default **Ctrl + Option + G**, changeable in settings). In the editor, the body of each section is swapped in place for that section's ghost text from the template; headings and properties stay put, and sections the template doesn't have keep your text. In Reading view, the template covers the whole note instead. Release the key to return. The note itself is never changed.
 
 Glimpse finds the template in two ways. First, through a frontmatter property (default `template`):
 

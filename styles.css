@@ -28,7 +28,21 @@
 	opacity: 0.5;
 }
 
-/* Glimpse overlay */
+/* In-place glimpse: template section shown where the note's text sat */
+.gw-inplace {
+	padding: 0 0 0.5em;
+	animation: gw-fade 120ms ease;
+}
+.gw-inplace .gw-glimpse-segment > :first-child,
+.gw-inplace .gw-hint-block > :first-child {
+	margin-top: 0;
+}
+@keyframes gw-fade {
+	from { opacity: 0; }
+	to { opacity: 1; }
+}
+
+/* Glimpse overlay (Reading view) */
 .gw-glimpse-host {
 	position: relative;
 }
