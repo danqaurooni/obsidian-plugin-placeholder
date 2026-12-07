@@ -30,6 +30,8 @@
 
 /* In-place glimpse: template section shown where the note's text sat */
 .gw-inplace {
+	/* The editor sets pre-wrap, which turns the newlines between rendered <li>s into blank lines */
+	white-space: normal;
 	padding: 0 0 0.5em;
 	animation: gw-fade 120ms ease;
 }
