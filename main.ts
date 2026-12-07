@@ -349,9 +349,37 @@ export default class GhostWriterPlugin extends Plugin {
 		const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
 		let v: unknown = fm?.[this.settings.templateProperty];
 		if (Array.isArray(v)) v = v[0];
-		if (typeof v !== "string" || !v.trim()) return null;
-		const linkpath = v.trim().replace(/^\[\[/, "").replace(/\]\]$/, "").split("|")[0].split("#")[0];
-		return this.app.metadataCache.getFirstLinkpathDest(linkpath, file.path);
+		if (typeof v === "string" && v.trim()) {
+			const linkpath = v.trim().replace(/^\[\[/, "").replace(/\]\]$/, "").split("|")[0].split("#")[0];
+			const linked = this.app.metadataCache.getFirstLinkpathDest(linkpath, file.path);
+			if (linked) return linked;
+		}
+		return this.matchTemplateByHeadings(file);
+	}
+
+	/**
+	 * No template property: pick the template (in the templates folder) whose headings
+	 * the note shares most. Needs at least half of the template's headings present.
+	 */
+	private matchTemplateByHeadings(file: TFile): TFile | null {
+		const norm = (s: string) => s.trim().toLowerCase();
+		const noteHeads = new Set(
+			(this.app.metadataCache.getFileCache(file)?.headings ?? []).map((h) => norm(h.heading))
+		);
+		if (!noteHeads.size) return null;
+		let best: TFile | null = null;
+		let bestScore = 0;
+		for (const f of this.app.vault.getMarkdownFiles()) {
+			if (f === file || !inTemplatesFolder(f.path)) continue;
+			const heads = this.app.metadataCache.getFileCache(f)?.headings ?? [];
+			if (!heads.length) continue;
+			const score = heads.filter((h) => noteHeads.has(norm(h.heading))).length / heads.length;
+			if (score > bestScore) {
+				bestScore = score;
+				best = f;
+			}
+		}
+		return bestScore >= 0.5 ? best : null;
 	}
 
 	private async showGlimpse() {
@@ -361,7 +389,7 @@ export default class GhostWriterPlugin extends Plugin {
 		const tpl = this.resolveTemplate(file);
 		if (!tpl) {
 			new Notice(
-				`No template linked. Add a "${this.settings.templateProperty}" property, or run "Link note to template".`
+				`No template found: none in "${this.settings.templatesFolder}" shares this note's headings. Add a "${this.settings.templateProperty}" property, or run "Link note to template".`
 			);
 			return;
 		}

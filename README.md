@@ -30,13 +30,13 @@ You can set the ghost text's colour (or use the theme's faint text colour), opac
 
 Hold the glimpse key (default **Ctrl + Option + G**, changeable in settings) to cover the note with its template, rendered read-only. Release the key to return. The note itself is never changed.
 
-Glimpse finds the template through a frontmatter property (default `template`):
+Glimpse finds the template in two ways. First, through a frontmatter property (default `template`):
 
 ```yaml
 template: "[[literature-note]]"
 ```
 
-Put that line in the template's own frontmatter so every note made from it inherits the link. For an existing note, run **Ghost Writer: Link note to template**. Frontmatter and Templater tags (`<% … %>`) are left out of the glimpse.
+Put that line in the template's own frontmatter so every note made from it inherits the link. For an existing note, run **Ghost Writer: Link note to template**. Without the property, glimpse picks the template in your templates folder whose headings the note shares, if the note has at least half of them. Frontmatter and Templater tags (`<% … %>`) are left out of the glimpse.
 
 ## Build
 
