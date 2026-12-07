@@ -6,12 +6,12 @@ Ghost text for Obsidian templates: greyed-out hints. A hint shows until you type
 
 ```
 ## Argument
-(i)State the core claim in two sentences.(i)
+%? State the core claim in two sentences. ?%
 ```
 
-The default markers are `(i)` … `(i)`. You can change them in **Settings → Ghost Writer → Syntax**. When you apply a new syntax, a dialog counts the existing placeholders and asks whether to rewrite them across the vault.
+The default markers are `%?` … `?%`. You can change them in **Settings → Ghost Writer → Syntax**. When you apply a new syntax, a dialog counts the existing placeholders and asks whether to rewrite them across the vault.
 
-A placeholder can't span a blank line, and an empty one (`(i)(i)`) is ignored.
+A placeholder can't span a blank line, and an empty one (`%??%`) is ignored.
 
 ## Behaviour
 
