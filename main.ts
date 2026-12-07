@@ -1,0 +1,593 @@
+import {
+	App,
+	Component,
+	FuzzySuggestModal,
+	MarkdownRenderer,
+	MarkdownView,
+	Modal,
+	Notice,
+	Plugin,
+	PluginSettingTab,
+	Setting,
+	TFile,
+	editorInfoField,
+	editorLivePreviewField,
+} from "obsidian";
+import {
+	EditorState,
+	RangeSetBuilder,
+	StateEffect,
+	StateField,
+	Transaction,
+} from "@codemirror/state";
+import {
+	Decoration,
+	DecorationSet,
+	EditorView,
+	ViewPlugin,
+	ViewUpdate,
+} from "@codemirror/view";
+
+// ───────────────────────── settings ─────────────────────────
+
+interface HoldKey {
+	code: string; // KeyboardEvent.code, layout-independent (Option on macOS changes .key)
+	ctrl: boolean;
+	alt: boolean;
+	shift: boolean;
+	meta: boolean;
+}
+
+interface PlaceholderSettings {
+	open: string;
+	close: string;
+	templateProperty: string;
+	templatesFolder: string;
+	glimpseKey: HoldKey;
+}
+
+const DEFAULT_SETTINGS: PlaceholderSettings = {
+	open: "(i)",
+	close: "(i)",
+	templateProperty: "template",
+	templatesFolder: "Templates",
+	glimpseKey: { code: "KeyG", ctrl: true, alt: true, shift: false, meta: false },
+};
+
+// ───────────────────────── syntax ─────────────────────────
+
+interface Syntax {
+	open: string;
+	close: string;
+	re: RegExp;
+}
+
+interface Placeholder {
+	from: number;
+	to: number;
+	hintFrom: number;
+	hintTo: number;
+}
+
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Non-greedy, non-empty, and never across a blank line (limits damage from stray markers). */
+function makeSyntax(open: string, close: string): Syntax {
+	const re = new RegExp(
+		`${escapeRe(open)}((?:(?!\\n[ \\t]*\\n)[\\s\\S])+?)${escapeRe(close)}`,
+		"g"
+	);
+	return { open, close, re };
+}
+
+// Module state read by the CodeMirror extensions; set by the plugin.
+let syntax: Syntax = makeSyntax(DEFAULT_SETTINGS.open, DEFAULT_SETTINGS.close);
+let templatesFolder = DEFAULT_SETTINGS.templatesFolder;
+
+function findPlaceholders(text: string): Placeholder[] {
+	const out: Placeholder[] = [];
+	const re = new RegExp(syntax.re.source, "g");
+	let m: RegExpExecArray | null;
+	while ((m = re.exec(text))) {
+		const from = m.index;
+		const to = from + m[0].length;
+		out.push({ from, to, hintFrom: from + syntax.open.length, hintTo: to - syntax.close.length });
+	}
+	return out;
+}
+
+function inTemplatesFolder(path: string | undefined): boolean {
+	if (!path || !templatesFolder) return false;
+	const f = templatesFolder.replace(/\/+$/, "");
+	return path === f || path.startsWith(f + "/");
+}
+
+/** Inert = show raw, editable hints: source mode, or a file in the templates folder. */
+function isInert(state: EditorState): boolean {
+	const livePreview = state.field(editorLivePreviewField, false) ?? true;
+	if (!livePreview) return true;
+	const file = state.field(editorInfoField, false)?.file;
+	return inTemplatesFolder(file?.path);
+}
+
+// ───────────────────────── editor extensions ─────────────────────────
+
+const refreshEffect = StateEffect.define<null>();
+
+const placeholderField = StateField.define<Placeholder[]>({
+	create: (s) => findPlaceholders(s.doc.toString()),
+	update(value, tr) {
+		if (tr.docChanged || tr.effects.some((e) => e.is(refreshEffect)))
+			return findPlaceholders(tr.state.doc.toString());
+		return value;
+	},
+});
+
+/** Typing (or pasting) into a placeholder replaces the whole placeholder. */
+const replaceOnInput = EditorState.transactionFilter.of((tr) => {
+	if (!tr.docChanged || !tr.isUserEvent("input")) return tr;
+	if (isInert(tr.startState)) return tr;
+	const phs = tr.startState.field(placeholderField, false);
+	if (!phs || phs.length === 0) return tr;
+
+	const changes: { fromA: number; toA: number; fromB: number; text: string }[] = [];
+	tr.changes.iterChanges((fromA, toA, fromB, _toB, inserted) =>
+		changes.push({ fromA, toA, fromB, text: inserted.toString() })
+	);
+	if (changes.length !== 1) return tr; // multi-cursor edits: leave alone
+	const c = changes[0];
+	if (!c.text) return tr;
+	const ph = phs.find((p) => c.fromA >= p.from && c.toA <= p.to);
+	if (!ph) return tr;
+
+	// Keep the cursor where the original edit put it, relative to the inserted text
+	// (e.g. auto-paired brackets put it in the middle).
+	const head = tr.newSelection.main.head;
+	const offset = head >= c.fromB && head <= c.fromB + c.text.length ? head - c.fromB : c.text.length;
+
+	return {
+		changes: { from: ph.from, to: ph.to, insert: c.text },
+		selection: { anchor: ph.from + offset },
+		userEvent: tr.annotation(Transaction.userEvent),
+		scrollIntoView: true,
+	};
+});
+
+const hintMark = Decoration.mark({ class: "ph-hint" });
+const delimMark = Decoration.mark({ class: "ph-delim" });
+const hideDelim = Decoration.replace({});
+const atomicMark = Decoration.mark({});
+
+function buildDecorations(view: EditorView): DecorationSet {
+	const b = new RangeSetBuilder<Decoration>();
+	const inert = isInert(view.state);
+	for (const p of view.state.field(placeholderField)) {
+		b.add(p.from, p.hintFrom, inert ? delimMark : hideDelim);
+		b.add(p.hintFrom, p.hintTo, hintMark);
+		b.add(p.hintTo, p.to, inert ? delimMark : hideDelim);
+	}
+	return b.finish();
+}
+
+const placeholderView = ViewPlugin.fromClass(
+	class {
+		decorations: DecorationSet;
+		constructor(view: EditorView) {
+			this.decorations = buildDecorations(view);
+		}
+		update(u: ViewUpdate) {
+			const modeChanged =
+				u.startState.field(editorLivePreviewField, false) !==
+				u.state.field(editorLivePreviewField, false);
+			if (
+				u.docChanged ||
+				modeChanged ||
+				u.transactions.some((t) => t.effects.some((e) => e.is(refreshEffect)))
+			)
+				this.decorations = buildDecorations(u.view);
+		}
+	},
+	{ decorations: (v) => v.decorations }
+);
+
+/** The cursor treats a placeholder as one unit: it can sit before or after it, not inside. */
+const atomicPlaceholders = EditorView.atomicRanges.of((view) => {
+	const b = new RangeSetBuilder<Decoration>();
+	if (isInert(view.state)) return b.finish();
+	for (const p of view.state.field(placeholderField)) b.add(p.from, p.to, atomicMark);
+	return b.finish();
+});
+
+// ───────────────────────── reading view ─────────────────────────
+
+function decorateRendered(el: HTMLElement) {
+	const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+	const nodes: Text[] = [];
+	while (walker.nextNode()) nodes.push(walker.currentNode as Text);
+	for (const node of nodes) {
+		if (node.parentElement?.closest("code, pre, .ph-hint")) continue;
+		const text = node.nodeValue ?? "";
+		const re = new RegExp(syntax.re.source, "g");
+		let m: RegExpExecArray | null;
+		let last = 0;
+		const frag = document.createDocumentFragment();
+		while ((m = re.exec(text))) {
+			frag.append(text.slice(last, m.index));
+			const span = document.createElement("span");
+			span.className = "ph-hint";
+			span.textContent = m[1];
+			frag.append(span);
+			last = m.index + m[0].length;
+		}
+		if (last === 0) continue;
+		frag.append(text.slice(last));
+		node.replaceWith(frag);
+	}
+}
+
+// ───────────────────────── plugin ─────────────────────────
+
+export default class PlaceholderPlugin extends Plugin {
+	settings: PlaceholderSettings;
+	recordingKey = false;
+	private holding = false;
+	private glimpseEl: HTMLElement | null = null;
+	private glimpseHost: HTMLElement | null = null;
+	private glimpseComponent: Component | null = null;
+
+	async onload() {
+		await this.loadSettings();
+		syntax = makeSyntax(this.settings.open, this.settings.close);
+		templatesFolder = this.settings.templatesFolder;
+
+		this.registerEditorExtension([
+			placeholderField,
+			replaceOnInput,
+			placeholderView,
+			atomicPlaceholders,
+		]);
+		this.registerMarkdownPostProcessor((el) => decorateRendered(el));
+
+		this.addCommand({
+			id: "link-note-to-template",
+			name: "Link note to template (for glimpse)",
+			checkCallback: (checking) => {
+				const file = this.app.workspace.getActiveFile();
+				if (!file || file.extension !== "md") return false;
+				if (!checking) new TemplatePicker(this, file).open();
+				return true;
+			},
+		});
+
+		// Hold-to-glimpse. Capture phase so the editor never receives the keystroke.
+		this.registerDomEvent(
+			window,
+			"keydown",
+			(e: KeyboardEvent) => {
+				if (this.recordingKey || !matchesKey(e, this.settings.glimpseKey)) return;
+				e.preventDefault();
+				e.stopPropagation();
+				if (e.repeat || this.holding) return;
+				this.holding = true;
+				void this.showGlimpse();
+			},
+			{ capture: true }
+		);
+		this.registerDomEvent(
+			window,
+			"keyup",
+			(e: KeyboardEvent) => {
+				if (!this.holding) return;
+				const k = this.settings.glimpseKey;
+				// macOS drops keyup for other keys while Cmd is held, so a modifier release also ends it.
+				if (
+					e.code === k.code ||
+					(k.ctrl && e.key === "Control") ||
+					(k.alt && e.key === "Alt") ||
+					(k.shift && e.key === "Shift") ||
+					(k.meta && e.key === "Meta")
+				)
+					this.hideGlimpse();
+			},
+			{ capture: true }
+		);
+		this.registerDomEvent(window, "blur", () => this.hideGlimpse());
+
+		this.addSettingTab(new PlaceholderSettingTab(this.app, this));
+	}
+
+	onunload() {
+		this.hideGlimpse();
+	}
+
+	async loadSettings() {
+		const data = (await this.loadData()) ?? {};
+		this.settings = Object.assign({}, DEFAULT_SETTINGS, data);
+		this.settings.glimpseKey = Object.assign({}, DEFAULT_SETTINGS.glimpseKey, data.glimpseKey);
+	}
+
+	async saveSettings() {
+		await this.saveData(this.settings);
+	}
+
+	/** Re-read syntax/folder settings and redraw every open note. */
+	applySettings() {
+		syntax = makeSyntax(this.settings.open, this.settings.close);
+		templatesFolder = this.settings.templatesFolder;
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (!(leaf.view instanceof MarkdownView)) return;
+			const cm = (leaf.view.editor as unknown as { cm?: EditorView }).cm;
+			cm?.dispatch({ effects: refreshEffect.of(null) });
+			leaf.view.previewMode?.rerender(true);
+		});
+	}
+
+	resolveTemplate(file: TFile): TFile | null {
+		const fm = this.app.metadataCache.getFileCache(file)?.frontmatter;
+		let v: unknown = fm?.[this.settings.templateProperty];
+		if (Array.isArray(v)) v = v[0];
+		if (typeof v !== "string" || !v.trim()) return null;
+		const linkpath = v.trim().replace(/^\[\[/, "").replace(/\]\]$/, "").split("|")[0].split("#")[0];
+		return this.app.metadataCache.getFirstLinkpathDest(linkpath, file.path);
+	}
+
+	private async showGlimpse() {
+		const view = this.app.workspace.getActiveViewOfType(MarkdownView);
+		const file = view?.file;
+		if (!view || !file) return;
+		const tpl = this.resolveTemplate(file);
+		if (!tpl) {
+			new Notice(
+				`No template linked. Add a "${this.settings.templateProperty}" property, or run "Link note to template".`
+			);
+			return;
+		}
+
+		const raw = await this.app.vault.cachedRead(tpl);
+		if (!this.holding) return;
+		const body = raw
+			.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, "") // frontmatter
+			.replace(/<%[\s\S]*?%>/g, ""); // Templater tags
+
+		// Remember the note's scroll position as a fraction.
+		const scroller = view.contentEl.querySelector<HTMLElement>(
+			view.getMode() === "preview" ? ".markdown-preview-view" : ".cm-scroller"
+		);
+		const ratio =
+			scroller && scroller.scrollHeight > scroller.clientHeight
+				? scroller.scrollTop / (scroller.scrollHeight - scroller.clientHeight)
+				: 0;
+
+		const host = view.contentEl;
+		host.addClass("ph-glimpse-host");
+		const overlay = host.createDiv({ cls: "ph-glimpse" });
+		overlay.createDiv({ cls: "ph-glimpse-label", text: `Template: ${tpl.basename}` });
+		const readable = (this.app.vault as unknown as { getConfig?: (k: string) => unknown }).getConfig?.(
+			"readableLineLength"
+		);
+		const preview = overlay.createDiv({
+			cls: ["markdown-preview-view", "markdown-rendered", readable ? "is-readable-line-width" : ""].filter(Boolean),
+		});
+		const sizer = preview.createDiv({ cls: "markdown-preview-sizer markdown-preview-section" });
+
+		this.glimpseEl = overlay;
+		this.glimpseHost = host;
+		this.glimpseComponent = new Component();
+		this.glimpseComponent.load();
+		await MarkdownRenderer.render(this.app, body, sizer, tpl.path, this.glimpseComponent);
+		decorateRendered(sizer);
+
+		if (!this.holding) return this.hideGlimpse();
+		overlay.scrollTop = ratio * (overlay.scrollHeight - overlay.clientHeight);
+	}
+
+	private hideGlimpse() {
+		this.holding = false;
+		this.glimpseEl?.remove();
+		this.glimpseHost?.removeClass("ph-glimpse-host");
+		this.glimpseComponent?.unload();
+		this.glimpseEl = this.glimpseHost = null;
+		this.glimpseComponent = null;
+	}
+}
+
+function matchesKey(e: KeyboardEvent, k: HoldKey): boolean {
+	return (
+		e.code === k.code &&
+		e.ctrlKey === k.ctrl &&
+		e.altKey === k.alt &&
+		e.shiftKey === k.shift &&
+		e.metaKey === k.meta
+	);
+}
+
+function describeKey(k: HoldKey): string {
+	const mac = navigator.platform.toLowerCase().includes("mac");
+	const parts: string[] = [];
+	if (k.ctrl) parts.push("Ctrl");
+	if (k.alt) parts.push(mac ? "Option" : "Alt");
+	if (k.shift) parts.push("Shift");
+	if (k.meta) parts.push(mac ? "Cmd" : "Win");
+	parts.push(k.code.replace(/^Key/, "").replace(/^Digit/, ""));
+	return parts.join(" + ");
+}
+
+// ───────────────────────── modals ─────────────────────────
+
+class TemplatePicker extends FuzzySuggestModal<TFile> {
+	constructor(private plugin: PlaceholderPlugin, private target: TFile) {
+		super(plugin.app);
+		this.setPlaceholder("Pick the template this note was made from");
+	}
+	getItems(): TFile[] {
+		const files = this.app.vault.getMarkdownFiles();
+		const inFolder = files.filter((f) => inTemplatesFolder(f.path));
+		return inFolder.length ? inFolder : files;
+	}
+	getItemText(f: TFile): string {
+		return f.path;
+	}
+	async onChooseItem(tpl: TFile) {
+		const link = this.app.metadataCache.fileToLinktext(tpl, this.target.path, true);
+		await this.app.fileManager.processFrontMatter(this.target, (fm) => {
+			fm[this.plugin.settings.templateProperty] = `[[${link}]]`;
+		});
+		new Notice(`Linked to ${tpl.basename}`);
+	}
+}
+
+class SyntaxChangeModal extends Modal {
+	constructor(
+		private plugin: PlaceholderPlugin,
+		private newOpen: string,
+		private newClose: string
+	) {
+		super(plugin.app);
+	}
+
+	async onOpen() {
+		const { contentEl } = this;
+		const { open: oldOpen, close: oldClose } = this.plugin.settings;
+		this.titleEl.setText("Change placeholder syntax");
+		contentEl.createEl("p", {
+			text: `${oldOpen}…${oldClose}  →  ${this.newOpen}…${this.newClose}`,
+		});
+		const status = contentEl.createEl("p", { text: "Scanning vault…" });
+
+		const oldRe = makeSyntax(oldOpen, oldClose).re;
+		const hits: TFile[] = [];
+		let count = 0;
+		for (const f of this.app.vault.getMarkdownFiles()) {
+			const n = (await this.app.vault.cachedRead(f)).match(new RegExp(oldRe.source, "g"))?.length ?? 0;
+			if (n) {
+				hits.push(f);
+				count += n;
+			}
+		}
+
+		if (!hits.length) {
+			status.setText("No placeholders in the old syntax were found.");
+		} else {
+			status.setText(
+				`Found ${count} placeholder${count === 1 ? "" : "s"} in ${hits.length} note${hits.length === 1 ? "" : "s"} written in the old syntax. ` +
+					`Rewriting edits those files and cannot be undone. If you don't rewrite them, they will show as plain text.`
+			);
+		}
+
+		new Setting(contentEl)
+			.addButton((b) =>
+				b
+					.setButtonText(hits.length ? `Rewrite ${hits.length} note${hits.length === 1 ? "" : "s"}` : "Apply")
+					.setCta()
+					.onClick(async () => {
+						b.setDisabled(true);
+						for (const f of hits) {
+							await this.app.vault.process(f, (d) =>
+								d.replace(new RegExp(oldRe.source, "g"), (_m, hint: string) => this.newOpen + hint + this.newClose)
+							);
+						}
+						await this.commit();
+						if (hits.length) new Notice(`Rewrote placeholders in ${hits.length} notes.`);
+					})
+			)
+			.addButton((b) =>
+				b
+					.setButtonText("Change syntax only")
+					.setDisabled(!hits.length)
+					.onClick(() => this.commit())
+			)
+			.addButton((b) => b.setButtonText("Cancel").onClick(() => this.close()));
+	}
+
+	private async commit() {
+		this.plugin.settings.open = this.newOpen;
+		this.plugin.settings.close = this.newClose;
+		await this.plugin.saveSettings();
+		this.plugin.applySettings();
+		this.close();
+	}
+
+	onClose() {
+		this.contentEl.empty();
+	}
+}
+
+// ───────────────────────── settings tab ─────────────────────────
+
+class PlaceholderSettingTab extends PluginSettingTab {
+	constructor(app: App, private plugin: PlaceholderPlugin) {
+		super(app, plugin);
+	}
+
+	display() {
+		const { containerEl } = this;
+		containerEl.empty();
+		const s = this.plugin.settings;
+		let pendingOpen = s.open;
+		let pendingClose = s.close;
+
+		new Setting(containerEl).setName("Syntax").setHeading();
+		new Setting(containerEl)
+			.setName("Opening marker")
+			.addText((t) => t.setValue(s.open).onChange((v) => (pendingOpen = v)));
+		new Setting(containerEl)
+			.setName("Closing marker")
+			.addText((t) => t.setValue(s.close).onChange((v) => (pendingClose = v)));
+		new Setting(containerEl)
+			.setDesc("Changing the syntax asks whether to rewrite existing placeholders across the vault.")
+			.addButton((b) =>
+				b.setButtonText("Apply syntax").onClick(() => {
+					if (!pendingOpen || !pendingClose) return new Notice("Both markers must be non-empty.");
+					if (pendingOpen === s.open && pendingClose === s.close) return new Notice("Syntax unchanged.");
+					new SyntaxChangeModal(this.plugin, pendingOpen, pendingClose).open();
+				})
+			);
+
+		new Setting(containerEl).setName("Templates").setHeading();
+		new Setting(containerEl)
+			.setName("Templates folder")
+			.setDesc("Hints in this folder stay editable as plain text. Also the list shown by “Link note to template”.")
+			.addText((t) =>
+				t.setValue(s.templatesFolder).onChange(async (v) => {
+					s.templatesFolder = v.trim();
+					await this.plugin.saveSettings();
+					this.plugin.applySettings();
+				})
+			);
+		new Setting(containerEl)
+			.setName("Template property")
+			.setDesc("Frontmatter property linking a note to its template, e.g. template: \"[[literature-note]]\".")
+			.addText((t) =>
+				t.setValue(s.templateProperty).onChange(async (v) => {
+					s.templateProperty = v.trim() || DEFAULT_SETTINGS.templateProperty;
+					await this.plugin.saveSettings();
+				})
+			);
+
+		new Setting(containerEl).setName("Glimpse").setHeading();
+		const keySetting = new Setting(containerEl)
+			.setName("Hold key")
+			.setDesc(`Hold to see the note's template. Current: ${describeKey(s.glimpseKey)}`);
+		keySetting.addButton((b) =>
+			b.setButtonText("Record").onClick(() => {
+				b.setButtonText("Press keys…");
+				this.plugin.recordingKey = true;
+				const handler = (e: KeyboardEvent) => {
+					if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return; // wait for the main key
+					e.preventDefault();
+					e.stopPropagation();
+					window.removeEventListener("keydown", handler, true);
+					this.plugin.recordingKey = false;
+					s.glimpseKey = { code: e.code, ctrl: e.ctrlKey, alt: e.altKey, shift: e.shiftKey, meta: e.metaKey };
+					void this.plugin.saveSettings();
+					this.display();
+				};
+				window.addEventListener("keydown", handler, true);
+			})
+		);
+	}
+
+	hide() {
+		this.plugin.recordingKey = false;
+	}
+}

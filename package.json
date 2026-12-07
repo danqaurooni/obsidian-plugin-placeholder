@@ -1,0 +1,19 @@
+{
+	"name": "obsidian-plugin-placeholder",
+	"version": "0.1.0",
+	"description": "Greyed-out template hints that vanish when you type, with hold-to-glimpse.",
+	"main": "main.js",
+	"scripts": {
+		"dev": "node esbuild.config.mjs",
+		"build": "tsc -noEmit -skipLibCheck && node esbuild.config.mjs production"
+	},
+	"license": "MIT",
+	"devDependencies": {
+		"@codemirror/state": "^6.7.6",
+		"@codemirror/view": "^6.43.13",
+		"@types/node": "^26.6.11",
+		"esbuild": "^0.28.2",
+		"obsidian": "^1.16.0",
+		"typescript": "^7.0.2"
+	}
+}

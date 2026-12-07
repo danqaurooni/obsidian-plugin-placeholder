@@ -1,0 +1,35 @@
+/* Placeholder hint, in the editor and in Reading view */
+.ph-hint {
+	color: var(--text-faint);
+	font-style: italic;
+}
+
+/* Markers, visible only in Source mode and in the templates folder */
+.ph-delim {
+	color: var(--text-faint);
+	opacity: 0.5;
+}
+
+/* Glimpse overlay */
+.ph-glimpse-host {
+	position: relative;
+}
+
+.ph-glimpse {
+	position: absolute;
+	inset: 0;
+	z-index: 20;
+	overflow: auto;
+	background: var(--background-primary);
+}
+
+.ph-glimpse-label {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	padding: 4px 12px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	background: var(--background-secondary);
+	border-bottom: 1px solid var(--background-modifier-border);
+}
